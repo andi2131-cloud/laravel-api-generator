@@ -5,7 +5,11 @@ Package Composer untuk membuat struktur fitur API Laravel secara interaktif.
 ## Persyaratan
 
 - PHP `^8.2`
+<<<<<<< HEAD
 - Laravel 11 atau 12
+=======
+- Laravel 11, 12, atau 13 (Laravel 13 memerlukan PHP `^8.3`)
+>>>>>>> 1396b9d (feat: initial release of make:fitur-api generator)
 
 ## Instalasi
 
