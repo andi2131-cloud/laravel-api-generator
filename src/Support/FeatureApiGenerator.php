@@ -622,7 +622,7 @@ class FeatureApiGenerator
     {
         return $primaryKey === 'id'
             ? '$table->id();'
-            : "\$table->string('{$primaryKey}')->primary();";
+            : "\$table->bigIncrements('{$primaryKey}');";
     }
 
     private function migrationColumns(array $fields): string
