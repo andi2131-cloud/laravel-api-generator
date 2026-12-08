@@ -5,7 +5,7 @@
 ## Fitur utama
 
 - **CRUD** — membuat model, migration, controller, form request, API resource, dan route.
-- **Login** — membuat endpoint login, dengan pilihan memakai model `App\Models\User` yang sudah ada atau membuat model baru.
+- **Login dan register** — membuat endpoint login dan, bila dipilih, register; dapat memakai model `App\Models\User` yang sudah ada atau membuat model baru.
 - **Method manual** — menambahkan endpoint dengan HTTP method dan URI yang Anda pilih.
 - **Controller fleksibel** — membuat controller baru atau menambahkan method ke controller yang sudah ada.
 - **ApiResponse otomatis** — membuat `app/Traits/ApiResponse.php` dari stub package bila file belum ada; file yang sudah ada tidak akan ditimpa.
@@ -27,9 +27,11 @@ Jalankan dari direktori project Laravel:
 composer require arbp/laravel-api-generator
 ```
 
-Laravel mendaftarkan service provider package secara otomatis melalui Composer package discovery.
+Laravel mendaftarkan service provider package secara otomatis melalui Composer package discovery. Composer juga memasang Laravel Sanctum yang dipakai oleh token login dan middleware route API.
 
 ## Mulai membuat API
+
+> **Penting:** Sebelum menggunakan generator, pastikan Laravel Sanctum sudah terpasang dan dikonfigurasi di project Laravel Anda. Route CRUD memakai middleware `auth:sanctum`, sedangkan fitur login/register menggunakan token Sanctum.
 
 Jalankan command berikut:
 
@@ -42,7 +44,7 @@ Jawab prompt interaktif untuk memilih nama fitur dan jenis generator. Untuk CRUD
 ### Jenis generator
 
 - **CRUD** membuat file dasar untuk operasi data. Route CRUD menggunakan middleware `auth:sanctum`; pastikan autentikasi Sanctum sudah tersedia di aplikasi jika endpoint tersebut akan digunakan.
-- **Login** membuat endpoint publik. Jika menggunakan model `User` yang sudah ada, migration model baru tidak dibuat.
+- **Login** membuat endpoint publik. Registrasi dapat diaktifkan sebagai pilihan; model `User` bawaan memakai kolom `name`, `email`, dan `password`, sedangkan model baru memakai field yang Anda tentukan. Model login baru otomatis memakai trait Sanctum; jika memakai model `App\Models\User`, pastikan model tersebut menggunakan `Laravel\Sanctum\HasApiTokens`.
 - **Manual method** membuat satu method dan route berdasarkan HTTP method serta URI pilihan Anda.
 
 Setelah membuat CRUD yang memiliki migration baru, jalankan migration:

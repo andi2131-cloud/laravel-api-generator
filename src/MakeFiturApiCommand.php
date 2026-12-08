@@ -28,14 +28,6 @@ class MakeFiturApiCommand extends Command
 
     public function handle(FeatureApiGenerator $generator): int
     {
-        try {
-            $generator->ensureApiResponseTrait();
-        } catch (Throwable $exception) {
-            error($exception->getMessage());
-
-            return self::FAILURE;
-        }
-
         if ($this->option('delete')) {
             return $this->deleteGeneratedFeature($generator);
         }
@@ -52,6 +44,9 @@ class MakeFiturApiCommand extends Command
         );
         $feature = Str::studly(trim($name));
         $isLogin = confirm('Apakah fitur ini digunakan untuk login?', default: false);
+        $includeRegister = $isLogin
+            ? confirm('Apakah sekalian membuat API register?', default: false)
+            : false;
         $loginModel = $isLogin
             ? select('Model mana yang akan digunakan untuk login?', [
                 'existing_user' => 'Gunakan model bawaan App\\Models\\User',
@@ -225,6 +220,7 @@ class MakeFiturApiCommand extends Command
             'name' => $feature,
             'is_login' => $isLogin,
             'login_model' => $loginModel,
+            'include_register' => $includeRegister,
             'mode' => 'crud',
             'primary_key' => $primaryKey ?? 'id',
             'fields' => $fields,

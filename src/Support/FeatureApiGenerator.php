@@ -170,7 +170,7 @@ class FeatureApiGenerator
                 'imports' => 'use Illuminate\\Database\\Eloquent\\Model;',
                 'model' => $model,
                 'base_class' => 'Model',
-                'traits' => '',
+                'traits' => $isLogin ? "    use \\Laravel\\Sanctum\\HasApiTokens;\n" : '',
                 'table' => $table,
                 'primary_key' => ($definition['primary_key'] ?? 'id') === 'id'
                     ? ''
@@ -190,6 +190,29 @@ class FeatureApiGenerator
             'request' => $request,
             'rules' => $this->requestRules($fields, $definition['required_columns'] ?? [], $isLogin),
         ]), $created);
+
+        $registerRequest = null;
+
+        if ($isLogin && ($definition['include_register'] ?? false)) {
+            $registerRequest = $feature.'RegisterRequest';
+            $registerFields = $existingUserLogin
+                ? [
+                    ['name' => 'name', 'type' => 'string'],
+                    ['name' => 'email', 'type' => 'string'],
+                    ['name' => 'password', 'type' => 'string'],
+                ]
+                : $fields;
+            $registerRequired = $existingUserLogin
+                ? ['name', 'email', 'password']
+                : array_values(array_unique(array_merge($definition['required_columns'] ?? [], ['email', 'password'])));
+            $registerTable = $existingUserLogin ? (new \App\Models\User)->getTable() : $table;
+
+            $this->writeNew(app_path('Http/Requests/'.$registerRequest.'.php'), $this->render('request.stub', [
+                'request' => $registerRequest,
+                'rules' => $this->requestRules($registerFields, $registerRequired, false, true, $registerTable),
+            ]), $created);
+        }
+
         $resourceFields = $existingUserLogin ? ['id', 'name', 'email'] : array_merge(['id'], array_column($fields, 'name'));
         $this->writeNew(app_path('Http/Resources/'.$resource.'.php'), $this->render('resource.stub', [
             'resource' => $resource,
@@ -216,6 +239,11 @@ class FeatureApiGenerator
             $methods = $isLogin
                 ? $this->loginMethod($model, $request, $resource)
                 : $this->crudMethods($model, $request, $resource, $definition, $feature);
+
+            if ($registerRequest !== null) {
+                $methods .= "\n\n".$this->registerMethod($model, $registerRequest, $resource);
+            }
+
             $contents = $injector->injectTrait($contents, '\\App\\Traits\\ApiResponse');
             $contents = $injector->injectMethods($contents, $methods);
             File::put($controllerPath, $contents);
@@ -233,6 +261,12 @@ class FeatureApiGenerator
                 'model' => $model,
                 'controller' => $controller,
                 'methods' => $methods,
+                'register_request_import' => $registerRequest === null
+                    ? ''
+                    : 'use App\\Http\\Requests\\'.$registerRequest.';',
+                'register_method' => $registerRequest === null
+                    ? ''
+                    : $this->registerMethod($model, $registerRequest, $resource),
             ]);
             $this->writeNew(app_path('Http/Controllers/Api/'.$controller.'.php'), $controllerContents, $created);
         }
@@ -244,6 +278,19 @@ class FeatureApiGenerator
                 'controller' => $controllerClass,
                 'method' => 'login',
             ]);
+
+            if ($registerRequest !== null) {
+                $registerRoute = $this->render('route-register.stub', [
+                    'route_facade' => '\\Illuminate\\Support\\Facades\\Route',
+                    'controller' => $controllerClass,
+                    'method' => 'register',
+                ]);
+                $route = str_replace('{{ register_route }}', $registerRoute, $route);
+                $endpoints[] = ['method' => 'POST', 'uri' => 'api/register', 'controller' => $controllerClass.'@register', 'middleware' => 'public'];
+            } else {
+                $route = str_replace('{{ register_route }}', '', $route);
+            }
+
             $this->appendRoutes($feature, $route, $created, $updated);
         } else {
             $routeName = Str::kebab(Str::pluralStudly($feature));
@@ -365,6 +412,16 @@ class FeatureApiGenerator
         $resourceClass = '\\App\\Http\\Resources\\'.$resource;
 
         return "    public function login({$requestClass} \$request): \\Illuminate\\Http\\JsonResponse\n    {\n        \$credentials = \$request->validated();\n        \$user = {$modelClass}::query()->where('email', \$credentials['email'])->first();\n\n        if (! \$user || ! \\Illuminate\\Support\\Facades\\Hash::check(\$credentials['password'], \$user->password)) {\n            return \$this->errorResponse('Email atau password tidak valid.', [], 401);\n        }\n\n        return \$this->successResponse('Login berhasil.', [\n            'token' => \$user->createToken('api-token')->plainTextToken,\n            'user' => new {$resourceClass}(\$user),\n        ]);\n    }";
+    }
+
+    private function registerMethod(string $model, string $request, string $resource): string
+    {
+        return $this->render('register-method.stub', [
+            'method' => 'register',
+            'request_class' => '\\App\\Http\\Requests\\'.$request,
+            'model_class' => '\\App\\Models\\'.$model,
+            'resource_class' => '\\App\\Http\\Resources\\'.$resource,
+        ]);
     }
 
     /** @param array<string, mixed> $behavior */
@@ -512,7 +569,7 @@ class FeatureApiGenerator
         return $casts;
     }
 
-    private function requestRules(array $fields, array $required, bool $isLogin): string
+    private function requestRules(array $fields, array $required, bool $isLogin, bool $forRegistration = false, string $table = ''): string
     {
         $rules = [];
         foreach ($fields as $field) {
@@ -528,6 +585,13 @@ class FeatureApiGenerator
             };
             if ($name === 'email') {
                 $rules[$name][] = 'email';
+
+                if ($forRegistration) {
+                    $rules[$name][] = 'unique:'.$table.',email';
+                }
+            }
+            if ($forRegistration && $name === 'password') {
+                $rules[$name][] = 'min:8';
             }
         }
         if ($isLogin && $fields === []) {

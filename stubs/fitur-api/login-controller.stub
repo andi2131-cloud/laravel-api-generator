@@ -8,6 +8,7 @@ use App\Models\{{ model }};
 use App\Traits\ApiResponse;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Support\Facades\Hash;
+{{ register_request_import }}
 
 class {{ controller }} extends \App\Http\Controllers\Controller
 {
@@ -27,4 +28,6 @@ class {{ controller }} extends \App\Http\Controllers\Controller
             'user' => new {{ resource }}($user),
         ]);
     }
+
+{{ register_method }}
 }
