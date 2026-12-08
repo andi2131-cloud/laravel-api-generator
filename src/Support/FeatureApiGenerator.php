@@ -185,6 +185,21 @@ class FeatureApiGenerator
                 'primary_key_column' => $this->migrationPrimaryKey((string) ($definition['primary_key'] ?? 'id')),
                 'columns' => $this->migrationColumns($fields),
             ]), $created);
+        } elseif ($isLogin) {
+            $modelPath = app_path('Models/'.$model.'.php');
+
+            if (! File::exists($modelPath)) {
+                throw new RuntimeException('Model App\\Models\\User tidak ditemukan; buat atau pulihkan model tersebut sebelum membuat fitur login.');
+            }
+
+            $injector = new ControllerMethodInjector;
+            $contents = File::get($modelPath);
+            $updatedContents = $injector->injectImportedTrait($contents, 'Laravel\\Sanctum\\HasApiTokens');
+
+            if ($contents !== $updatedContents) {
+                File::put($modelPath, $updatedContents);
+                $updated[] = $this->relativePath($modelPath);
+            }
         }
 
         $this->writeNew(app_path('Http/Requests/'.$request.'.php'), $this->render('request.stub', [
