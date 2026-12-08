@@ -153,6 +153,7 @@ class FeatureApiGenerator
     private function generateCrud(array $definition): array
     {
         $feature = Str::studly((string) $definition['name']);
+        $this->ensureFeatureRoutesAvailable($feature);
         $table = Str::snake(Str::pluralStudly($feature));
         $isLogin = (bool) ($definition['is_login'] ?? false);
         $existingUserLogin = $isLogin && ($definition['login_model'] ?? null) === 'existing_user';
@@ -213,7 +214,12 @@ class FeatureApiGenerator
             ]), $created);
         }
 
-        $resourceFields = $existingUserLogin ? ['id', 'name', 'email'] : array_merge(['id'], array_column($fields, 'name'));
+        $resourceFields = $existingUserLogin
+            ? ['id', 'name', 'email']
+            : array_merge(
+                [$definition['primary_key'] ?? 'id'],
+                array_values(array_filter(array_column($fields, 'name'), fn (string $field): bool => ! in_array($field, ['password', 'password_confirmation'], true))),
+            );
         $this->writeNew(app_path('Http/Resources/'.$resource.'.php'), $this->render('resource.stub', [
             'resource' => $resource,
             'fields' => $this->resourceFields($resourceFields),
@@ -272,21 +278,21 @@ class FeatureApiGenerator
         }
 
         if ($isLogin) {
-            $endpoints[] = ['method' => 'POST', 'uri' => 'api/login', 'controller' => $controllerClass.'@login', 'middleware' => 'public'];
+            $endpoints[] = ['method' => 'POST', 'uri' => '/api/login', 'controller' => $controllerClass.'@login', 'middleware' => 'public'];
             $route = $this->render('route-login.stub', [
-                'route_facade' => '\\Illuminate\\Support\\Facades\\Route',
+                'route_facade' => 'Route',
                 'controller' => $controllerClass,
                 'method' => 'login',
             ]);
 
             if ($registerRequest !== null) {
                 $registerRoute = $this->render('route-register.stub', [
-                    'route_facade' => '\\Illuminate\\Support\\Facades\\Route',
+                    'route_facade' => 'Route',
                     'controller' => $controllerClass,
                     'method' => 'register',
                 ]);
                 $route = str_replace('{{ register_route }}', $registerRoute, $route);
-                $endpoints[] = ['method' => 'POST', 'uri' => 'api/register', 'controller' => $controllerClass.'@register', 'middleware' => 'public'];
+                $endpoints[] = ['method' => 'POST', 'uri' => '/api/register', 'controller' => $controllerClass.'@register', 'middleware' => 'public'];
             } else {
                 $route = str_replace('{{ register_route }}', '', $route);
             }
@@ -299,7 +305,7 @@ class FeatureApiGenerator
                 ? 'route-existing-resource.stub'
                 : 'route-resource.stub';
             $route = $this->render($routeStub, [
-                'route_facade' => '\\Illuminate\\Support\\Facades\\Route',
+                'route_facade' => 'Route',
                 'route' => $routeName,
                 'item_route' => $itemRoute,
                 'controller' => $controllerClass,
@@ -311,8 +317,15 @@ class FeatureApiGenerator
             ]);
             $this->appendRoutes($feature, $route, $created, $updated);
 
-            foreach ([['GET', $routeName], ['POST', $routeName], ['GET', $itemRoute], ['PUT', $itemRoute], ['PATCH', $itemRoute], ['DELETE', $itemRoute]] as [$method, $uri]) {
-                $endpoints[] = ['method' => $method, 'uri' => 'api/'.$uri, 'controller' => $controllerClass, 'middleware' => 'auth:sanctum'];
+            foreach ([
+                ['GET', $routeName, 'index'],
+                ['POST', $routeName, 'store'],
+                ['GET', $itemRoute, 'show'],
+                ['PUT', $itemRoute, 'update'],
+                ['PATCH', $itemRoute, 'update'],
+                ['DELETE', $itemRoute, 'destroy'],
+            ] as [$method, $uri, $action]) {
+                $endpoints[] = ['method' => $method, 'uri' => '/api/'.$uri, 'controller' => $controllerClass.'@'.$action, 'middleware' => 'auth:sanctum'];
             }
         }
 
@@ -323,6 +336,7 @@ class FeatureApiGenerator
     private function generateManual(array $definition): array
     {
         $feature = Str::studly((string) $definition['name']);
+        $this->ensureFeatureRoutesAvailable($feature);
         $controller = $feature.'C';
         $controllerClass = '\\App\\Http\\Controllers\\Api\\'.$controller;
         $created = [];
@@ -331,13 +345,11 @@ class FeatureApiGenerator
         $uri = preg_replace('/^api\//', '', $uri) ?? $uri;
         $behavior = $definition['manual_behavior'] ?? [];
         $method = (string) $definition['manual_method'];
-        $routeParameters = [];
-        preg_match_all('/\{([A-Za-z_][A-Za-z0-9_]*)\}/', $uri, $matches);
-        foreach ($matches[1] as $parameter) {
-            $routeParameters[] = 'string $'.$parameter;
-        }
-        $body = $this->manualMethodBody($behavior, $matches[1][0] ?? 'id');
-        $signature = '\\Illuminate\\Http\\Request $request'.($routeParameters === [] ? '' : ', '.implode(', ', $routeParameters));
+        preg_match_all('/\{([a-z][a-z0-9_]*)\}/', $uri, $matches);
+        $routeParameters = $matches[1];
+        $routeArguments = array_map(fn (string $parameter): string => 'string $'.$parameter, $routeParameters);
+        $body = $this->manualMethodBody($behavior, $routeParameters);
+        $signature = '\\Illuminate\\Http\\Request $request'.($routeArguments === [] ? '' : ', '.implode(', ', $routeArguments));
         $methodContents = $this->render('manual-method.stub', [
             'method' => $method,
             'signature' => $signature,
@@ -372,7 +384,7 @@ class FeatureApiGenerator
 
         $httpMethod = strtolower((string) $definition['http_method']);
         $route = $this->render('route-manual.stub', [
-            'route_facade' => '\\Illuminate\\Support\\Facades\\Route',
+            'route_facade' => 'Route',
             'http_method' => $httpMethod,
             'uri' => $uri,
             'controller' => $controllerClass,
@@ -381,7 +393,7 @@ class FeatureApiGenerator
         $this->appendRoutes($feature, $route, $created, $updated);
         $endpoints = [[
             'method' => strtoupper($httpMethod),
-            'uri' => 'api/'.$uri,
+            'uri' => '/api/'.$uri,
             'controller' => $controllerClass.'@'.$method,
             'middleware' => 'auth:sanctum',
         ]];
@@ -425,29 +437,32 @@ class FeatureApiGenerator
     }
 
     /** @param array<string, mixed> $behavior */
-    private function manualMethodBody(array $behavior, string $routeParameter): string
+    private function manualMethodBody(array $behavior, array $routeParameters): string
     {
         $operation = $behavior['operation'] ?? 'action';
         $modelClass = isset($behavior['model_class']) ? '\\'.ltrim((string) $behavior['model_class'], '\\') : null;
         $columns = $behavior['columns'] ?? [];
+        $filterColumns = $behavior['filter_columns'] ?? [];
         $validation = '';
 
-        if (($behavior['validate'] ?? false) && isset($behavior['validation_rules'])) {
-            $validation = '        $validated = $request->validate('.var_export($behavior['validation_rules'], true).");\n\n";
+        if (isset($behavior['validation_rules']) && $behavior['validation_rules'] !== []) {
+            $validatedVariable = in_array($operation, ['list', 'detail'], true) ? 'filters' : 'validated';
+            $validation = '        $'.$validatedVariable.' = $request->validate('.var_export($behavior['validation_rules'], true).");\n\n";
         } elseif (($behavior['validate'] ?? false) && $columns !== []) {
             $rules = array_fill_keys($columns, ['required']);
             $validation = '        $validated = $request->validate('.var_export($rules, true).");\n\n";
         }
 
-        $firstParam = '$'.$routeParameter;
+        $targetParameter = $routeParameters === [] ? '$id' : '$'.end($routeParameters);
         $selection = var_export($columns, true);
+        $filterQuery = $filterColumns === [] ? '' : '->where($filters)';
 
         return match ($operation) {
-            'list' => $validation."        $items = {$modelClass}::query()->get({$selection});\n\n        return \$this->successResponse('Data berhasil diambil.', \$items);",
-            'detail' => $validation."        \$item = {$modelClass}::query()->findOrFail({$firstParam});\n\n        return \$this->successResponse('Data berhasil diambil.', \$item);",
-            'create' => $validation."        \$item = {$modelClass}::query()->create(\$validated ?? \$request->all());\n\n        return \$this->successResponse('Data berhasil dibuat.', \$item, 201);",
-            'update' => $validation."        \$item = {$modelClass}::query()->findOrFail({$firstParam});\n        \$item->update(\$validated ?? \$request->all());\n\n        return \$this->successResponse('Data berhasil diperbarui.', \$item->refresh());",
-            'delete' => "        {$modelClass}::query()->findOrFail({$firstParam})->delete();\n\n        return \$this->successResponse('Data berhasil dihapus.');",
+            'list' => $validation."        $items = {$modelClass}::query(){$filterQuery}->get({$selection});\n\n        return \$this->successResponse('Data berhasil diambil.', \$items);",
+            'detail' => $validation."        \$item = {$modelClass}::query(){$filterQuery}->findOrFail({$targetParameter}, {$selection});\n\n        return \$this->successResponse('Data berhasil diambil.', \$item);",
+            'create' => $validation."        \$item = {$modelClass}::query()->create(\$validated);\n\n        return \$this->successResponse('Data berhasil dibuat.', \$item, 201);",
+            'update' => $validation."        \$item = {$modelClass}::query()->findOrFail({$targetParameter});\n        \$item->update(\$validated);\n\n        return \$this->successResponse('Data berhasil diperbarui.', \$item->refresh());",
+            'delete' => "        {$modelClass}::query()->findOrFail({$targetParameter})->delete();\n\n        return \$this->successResponse('Data berhasil dihapus.');",
             default => $validation."        return \$this->successResponse('Aksi berhasil diproses.');",
         };
     }
@@ -501,6 +516,7 @@ class FeatureApiGenerator
             throw new RuntimeException("Route untuk fitur {$feature} sudah tersedia.");
         }
 
+        $contents = $this->ensureRouteImport($contents, $routes);
         $block = "\n\n// BEGIN ARBP API FEATURE: {$feature}\n".rtrim($routes)."\n// END ARBP API FEATURE: {$feature}";
         File::put($path, $contents.$block.PHP_EOL);
         if ($fileExists) {
@@ -508,6 +524,73 @@ class FeatureApiGenerator
         } else {
             $created[] = 'routes/api.php';
         }
+    }
+
+    private function ensureFeatureRoutesAvailable(string $feature): void
+    {
+        $path = base_path('routes/api.php');
+
+        if (File::exists($path) && str_contains(File::get($path), $this->routeMarker($feature))) {
+            throw new RuntimeException("Route untuk fitur {$feature} sudah tersedia.");
+        }
+    }
+
+    private function ensureRouteImport(string $contents, string &$routes): string
+    {
+        $contents = preg_replace('/\?>\s*$/', '', $contents) ?? $contents;
+        $alias = 'Route';
+
+        if (preg_match('/^\s*use\s+Illuminate\\\\Support\\\\Facades\\\\Route(?:\s+as\s+([A-Za-z_][A-Za-z0-9_]*))?\s*;/mi', $contents, $matches)) {
+            $alias = $matches[1] ?? 'Route';
+        } else {
+            preg_match_all('/^\s*use\s+([^;]+);/mi', $contents, $imports);
+            $usedAliases = [];
+
+            foreach ($imports[1] as $import) {
+                $import = trim($import);
+                $shortName = preg_match('/\bas\s+([A-Za-z_][A-Za-z0-9_]*)$/i', $import, $aliasMatch)
+                    ? $aliasMatch[1]
+                    : substr($import, strrpos($import, '\\') === false ? 0 : strrpos($import, '\\') + 1);
+                $usedAliases[] = strtolower($shortName);
+
+                if (strcasecmp($shortName, 'Route') === 0) {
+                    $alias = 'ArbpApiRoute';
+                }
+            }
+
+            $aliasIndex = 1;
+
+            while (in_array(strtolower($alias), $usedAliases, true)) {
+                $alias = 'ArbpApiRoute'.$aliasIndex++;
+            }
+
+            $import = 'use Illuminate\\Support\\Facades\\Route'.($alias === 'Route' ? '' : ' as '.$alias).';';
+            $contents = $this->insertRouteImport($contents, $import);
+        }
+
+        $routes = preg_replace('/\bRoute::/', $alias.'::', $routes) ?? $routes;
+
+        return $contents;
+    }
+
+    private function insertRouteImport(string $contents, string $import): string
+    {
+        if (! preg_match('/^\s*<\?php\b/', $contents)) {
+            return "<?php\n\n{$import}\n\n".$contents;
+        }
+
+        $headerPattern = '/\A(<\?php\s*(?:declare\s*\([^;]+\)\s*;\s*)?(?:namespace\s+[^;{]+;\s*)?(?:use\s+[^;]+;\s*)*)/s';
+
+        if (preg_match($headerPattern, $contents, $matches)) {
+            $offset = strlen($matches[1]);
+
+            return substr($contents, 0, $offset).$import."\n".substr($contents, $offset);
+        }
+
+        $openTagEnd = strpos($contents, "\n");
+        $offset = $openTagEnd === false ? strlen($contents) : $openTagEnd + 1;
+
+        return substr($contents, 0, $offset)."\n{$import}\n".substr($contents, $offset);
     }
 
     private function routeMarker(string $feature): string
@@ -592,6 +675,7 @@ class FeatureApiGenerator
             }
             if ($forRegistration && $name === 'password') {
                 $rules[$name][] = 'min:8';
+                $rules[$name][] = 'confirmed';
             }
         }
         if ($isLogin && $fields === []) {

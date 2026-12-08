@@ -1,6 +1,6 @@
 <?php
 
-namespace Arbp\LaravelApiGenerator;
+namespace App\Console\Commands;
 
 use App\Models\User;
 use Illuminate\Console\Command;

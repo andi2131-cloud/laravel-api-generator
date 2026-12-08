@@ -9,18 +9,18 @@ trait ApiResponse
     protected function successResponse(string $message, mixed $data = null, int $status = 200): JsonResponse
     {
         return response()->json([
-            'success' => true,
+            'status' => true,
             'message' => $message,
             'data' => $data,
         ], $status);
     }
 
-    protected function errorResponse(string $message, mixed $errors = [], int $status = 400): JsonResponse
+    protected function errorResponse(string $message, mixed $data = null, int $status = 400): JsonResponse
     {
         return response()->json([
-            'success' => false,
+            'status' => false,
             'message' => $message,
-            'errors' => $errors,
+            'data' => $data,
         ], $status);
     }
 }

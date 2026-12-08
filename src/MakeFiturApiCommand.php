@@ -2,8 +2,8 @@
 
 namespace Arbp\LaravelApiGenerator;
 
-use App\Support\ControllerMethodInjector;
-use App\Support\FeatureApiGenerator;
+use Arbp\LaravelApiGenerator\Support\ControllerMethodInjector;
+use Arbp\LaravelApiGenerator\Support\FeatureApiGenerator;
 use Illuminate\Console\Command;
 use Illuminate\Database\Eloquent\Model;
 use Illuminate\Support\Facades\File;
@@ -11,8 +11,6 @@ use Illuminate\Support\Facades\Schema;
 use Illuminate\Support\Str;
 use Throwable;
 
-use function App\Console\Commands\app;
-use function App\Console\Commands\app_path;
 use function Laravel\Prompts\confirm;
 use function Laravel\Prompts\error;
 use function Laravel\Prompts\info;
@@ -71,6 +69,14 @@ class MakeFiturApiCommand extends Command
                     ? null
                     : 'Masukkan nama method PHP tanpa spasi.',
             );
+            $method = Str::camel(trim($method));
+
+            if (! preg_match('/^[a-z][A-Za-z0-9]*$/', $method) || str_starts_with($method, '__')) {
+                error('Nama method harus camelCase dan tidak boleh berupa magic method PHP.');
+
+                return self::FAILURE;
+            }
+
             $httpMethod = select('Pilih HTTP method', [
                 'GET' => 'GET',
                 'POST' => 'POST',
@@ -84,9 +90,11 @@ class MakeFiturApiCommand extends Command
                 required: true,
                 validate: fn (string $value): ?string => $this->validateManualUri($value),
             );
+            $uri = $this->normalizeManualUri($uri);
+            $routeParameters = $this->manualUriParameters($uri);
             $controller = $this->controllerSelection();
             try {
-                $behavior = $this->manualBehavior($httpMethod);
+                $behavior = $this->manualBehavior($httpMethod, $routeParameters);
             } catch (Throwable $exception) {
                 error($exception->getMessage());
 
@@ -97,7 +105,7 @@ class MakeFiturApiCommand extends Command
                 'name' => $feature,
                 'is_login' => false,
                 'mode' => 'manual',
-                'manual_method' => Str::camel(trim($method)),
+                'manual_method' => $method,
                 'http_method' => $httpMethod,
                 'uri' => $uri,
                 'manual_behavior' => $behavior,
@@ -194,6 +202,18 @@ class MakeFiturApiCommand extends Command
             return self::FAILURE;
         }
 
+        if ($isLogin && $loginModel === 'new') {
+            foreach (['email', 'password'] as $loginField) {
+                $fieldDefinition = collect($fields)->firstWhere('name', $loginField);
+
+                if ($fieldDefinition['type'] !== 'string') {
+                    error("Kolom {$loginField} untuk login harus menggunakan tipe string.");
+
+                    return self::FAILURE;
+                }
+            }
+        }
+
         $hashColumns = [];
         $requiredColumns = [];
 
@@ -209,6 +229,10 @@ class MakeFiturApiCommand extends Command
             $hashColumns = $hashOptions === []
                 ? []
                 : multiselect('Pilih kolom yang akan disimpan sebagai hash', $hashOptions, hint: 'Kolom password login akan selalu di-hash.');
+
+            if ($isLogin && $loginModel === 'new') {
+                $hashColumns = array_values(array_unique([...$hashColumns, 'password']));
+            }
             $fieldOptions = array_combine($fieldNames, $fieldNames);
             $requiredColumns = multiselect(
                 'Pilih kolom yang wajib diisi dan divalidasi',
@@ -295,15 +319,32 @@ class MakeFiturApiCommand extends Command
         }
 
         info('Endpoint:');
+        $endpoints = $report['endpoints'] ?? [];
 
-        foreach ($report['endpoints'] ?? [] as $endpoint) {
-            info(sprintf(
-                '  %s %s -> %s [%s]',
-                $endpoint['method'],
-                $endpoint['uri'],
-                $endpoint['controller'],
-                $endpoint['middleware'],
-            ));
+        if ($endpoints === []) {
+            info('  (tidak ada)');
+        } else {
+            $this->table(
+                ['HTTP Method', 'URI', 'Controller & method', 'Middleware'],
+                array_map(fn (array $endpoint): array => [
+                    $endpoint['method'],
+                    $endpoint['uri'],
+                    $endpoint['controller'],
+                    $endpoint['middleware'],
+                ], $endpoints),
+            );
+        }
+
+        if (($definition['is_login'] ?? false) && ($definition['include_register'] ?? false)) {
+            $registerInputs = $existingUserLogin
+                ? ['name', 'email', 'password']
+                : array_column($definition['fields'] ?? [], 'name');
+            $registerInputs = array_values(array_unique([...$registerInputs, 'password_confirmation']));
+
+            info('Input API register (POST /api/register, public):');
+            info('  Wajib dikirim: '.implode(', ', $registerInputs));
+            info('  password_confirmation harus sama persis dengan password (minimal 8 karakter).');
+            info('  email harus berformat email yang valid dan belum terdaftar.');
         }
 
         outro(match (true) {
@@ -405,22 +446,25 @@ class MakeFiturApiCommand extends Command
 
         $segments = explode('/', $path);
         $parameterSegments = [];
+        $parameters = [];
 
         foreach ($segments as $index => $segment) {
-            if (trim($segment) === '') {
+            if ($segment === '') {
                 return 'Setiap segmen directory pada URI wajib diisi.';
             }
 
-            if (preg_match('/^\{(.+)\}$/u', trim($segment), $matches)) {
-                $parameter = Str::ascii(trim($matches[1]));
-                $parameter = preg_replace('/([a-z0-9])([A-Z])/', '$1_$2', $parameter) ?? $parameter;
-                $parameter = preg_replace('/[^A-Za-z0-9]+/', '_', $parameter) ?? $parameter;
-                $parameter = trim(strtolower($parameter), '_');
+            if (preg_match('/^\{(.+)\}$/u', $segment, $matches)) {
+                $parameter = $this->normalizeParameterName($matches[1]);
 
                 if (! preg_match('/^[a-z][a-z0-9_]*$/', $parameter)) {
                     return 'Nama parameter harus dapat dinormalisasi menjadi snake_case.';
                 }
 
+                if (in_array($parameter, $parameters, true)) {
+                    return 'Nama parameter URI harus unik setelah dinormalisasi.';
+                }
+
+                $parameters[] = $parameter;
                 $parameterSegments[] = $index;
 
                 continue;
@@ -429,36 +473,93 @@ class MakeFiturApiCommand extends Command
             if (str_contains($segment, '{') || str_contains($segment, '}')) {
                 return 'Parameter URI harus ditulis dalam format {nama_parameter}.';
             }
+
+            if (! preg_match('/^[A-Za-z0-9][A-Za-z0-9_-]*$/', $segment)) {
+                return 'Nama segmen directory hanya boleh berisi huruf, angka, tanda hubung, dan garis bawah.';
+            }
         }
 
         for ($index = 1; $index < count($parameterSegments); $index++) {
             if ($parameterSegments[$index] - $parameterSegments[$index - 1] < 2) {
-                return 'Isi segmen directory di antara parameter URI yang berurutan.';
+                return 'Jika URI memiliki beberapa parameter, isi segmen directory di antara setiap parameter.';
             }
         }
 
         return null;
     }
 
+    private function normalizeManualUri(string $uri): string
+    {
+        $path = trim(trim($uri), '/');
+
+        if (str_starts_with($path, 'api/')) {
+            $path = substr($path, 4);
+        }
+
+        return implode('/', array_map(function (string $segment): string {
+            if (! preg_match('/^\{(.+)\}$/u', $segment, $matches)) {
+                return $segment;
+            }
+
+            return '{'.$this->normalizeParameterName($matches[1]).'}';
+        }, explode('/', $path)));
+    }
+
+    private function normalizeParameterName(string $parameter): string
+    {
+        $parameter = Str::ascii(trim($parameter));
+        $parameter = preg_replace('/([a-z0-9])([A-Z])/', '$1_$2', $parameter) ?? $parameter;
+        $parameter = preg_replace('/[^A-Za-z0-9]+/', '_', $parameter) ?? $parameter;
+
+        return trim(strtolower($parameter), '_');
+    }
+
+    /** @return array<int, string> */
+    private function manualUriParameters(string $uri): array
+    {
+        preg_match_all('/\{([a-z][a-z0-9_]*)\}/', $uri, $matches);
+
+        return $matches[1];
+    }
+
     /**
      * @return array{operation: string, model_class?: string, primary_key?: string, columns?: array<int, string>, available_columns?: array<int, string>, validate?: bool, validation_rules?: array<string, array<int, string>>}
      */
-    private function manualBehavior(string $httpMethod): array
+    private function manualBehavior(string $httpMethod, array $routeParameters): array
     {
         if ($httpMethod === 'GET') {
             $operation = select('Pilih perilaku GET', [
                 'detail' => 'Ambil 1 data (detail)',
                 'list' => 'Ambil banyak data (list)',
             ]);
+
+            if ($operation === 'detail' && $routeParameters === []) {
+                throw new \RuntimeException('GET detail memerlukan minimal satu parameter pada URI, misalnya {id}.');
+            }
+
             $validate = confirm('Perlu validasi input atau parameter?', default: false);
             $model = $this->manualModelSelection('data GET', false);
             $columns = $this->manualColumnSelection($model['available_columns'], 'Pilih atribut Model untuk response data');
+            $filterColumns = [];
+
+            if ($validate) {
+                $filterOptions = array_combine($model['available_columns'], $model['available_columns']);
+                $filterColumns = multiselect(
+                    'Pilih kolom query yang akan divalidasi sebagai filter GET',
+                    $filterOptions,
+                    required: true,
+                );
+            }
 
             return [
                 'operation' => $operation,
                 ...$model,
                 'columns' => $columns,
                 'validate' => $validate,
+                'filter_columns' => $filterColumns,
+                'validation_rules' => $validate
+                    ? $this->manualValidationRules($model['model_class'], $filterColumns, 'filter', true)
+                    : [],
             ];
         }
 
@@ -479,9 +580,17 @@ class MakeFiturApiCommand extends Command
                 'action' => 'Proses / aksi khusus',
             ]);
 
+            if ($operation === 'update' && $routeParameters === []) {
+                throw new \RuntimeException($httpMethod.' update memerlukan minimal satu parameter pada URI, misalnya {id}.');
+            }
+
             return $operation === 'update'
                 ? ['operation' => 'update', ...$this->manualWriteSelection('Pilih field yang akan divalidasi dan diperbarui', 'update')]
                 : $this->manualActionBehavior();
+        }
+
+        if ($routeParameters === []) {
+            throw new \RuntimeException('DELETE memerlukan minimal satu parameter pada URI, misalnya {id}.');
         }
 
         return [
@@ -622,7 +731,7 @@ class MakeFiturApiCommand extends Command
      * @param  array<int, string>  $columns
      * @return array<string, array<int, string>>
      */
-    private function manualValidationRules(string $modelClass, array $columns, string $operation): array
+    private function manualValidationRules(string $modelClass, array $columns, string $operation, bool $optional = false): array
     {
         /** @var Model $model */
         $model = app($modelClass);
@@ -643,9 +752,11 @@ class MakeFiturApiCommand extends Command
                 'json' => 'array',
                 default => 'string',
             };
-            $rules[$column] = $operation === 'update'
+            $rules[$column] = $optional
+                ? ['sometimes', $typeRule]
+                : ($operation === 'update'
                 ? ['sometimes', 'required', $typeRule]
-                : ['required', $typeRule];
+                : ['required', $typeRule]);
         }
 
         return $rules;
