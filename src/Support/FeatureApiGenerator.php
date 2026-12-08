@@ -167,10 +167,10 @@ class FeatureApiGenerator
 
         if (! $existingUserLogin) {
             $this->writeNew(app_path('Models/'.$model.'.php'), $this->render('model.stub', [
-                'imports' => 'use Illuminate\\Database\\Eloquent\\Model;',
+                'imports' => 'use Illuminate\\Database\\Eloquent\\Model;'.($isLogin ? "\nuse Laravel\\Sanctum\\HasApiTokens;" : ''),
                 'model' => $model,
                 'base_class' => 'Model',
-                'traits' => $isLogin ? "    use \\Laravel\\Sanctum\\HasApiTokens;\n" : '',
+                'traits' => $isLogin ? "    use HasApiTokens;\n" : '',
                 'table' => $table,
                 'primary_key' => ($definition['primary_key'] ?? 'id') === 'id'
                     ? ''

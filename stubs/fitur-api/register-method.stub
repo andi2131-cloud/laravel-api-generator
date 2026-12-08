@@ -2,10 +2,7 @@
     {
         $validated = $request->validated();
         $validated['password'] = \Illuminate\Support\Facades\Hash::make($validated['password']);
-        $user = {{ model_class }}::query()->create($validated);
+        {{ model_class }}::query()->create($validated);
 
-        return $this->successResponse('Registrasi berhasil.', [
-            'token' => $user->createToken('api-token')->plainTextToken,
-            'user' => new {{ resource_class }}($user),
-        ], 201);
+        return $this->successResponse('Registrasi berhasil.', [], 201);
     }

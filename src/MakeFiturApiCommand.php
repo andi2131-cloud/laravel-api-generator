@@ -2,8 +2,8 @@
 
 namespace Arbp\LaravelApiGenerator;
 
-use Arbp\LaravelApiGenerator\Support\ControllerMethodInjector;
-use Arbp\LaravelApiGenerator\Support\FeatureApiGenerator;
+use App\Support\ControllerMethodInjector;
+use App\Support\FeatureApiGenerator;
 use Illuminate\Console\Command;
 use Illuminate\Database\Eloquent\Model;
 use Illuminate\Support\Facades\File;
@@ -11,6 +11,8 @@ use Illuminate\Support\Facades\Schema;
 use Illuminate\Support\Str;
 use Throwable;
 
+use function App\Console\Commands\app;
+use function App\Console\Commands\app_path;
 use function Laravel\Prompts\confirm;
 use function Laravel\Prompts\error;
 use function Laravel\Prompts\info;
